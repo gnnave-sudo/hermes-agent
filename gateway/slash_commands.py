@@ -61,6 +61,95 @@ class GatewaySlashCommandsMixin:
         adapter = self.adapters.get(platform) if getattr(self, "adapters", None) else None
         return getattr(adapter, "typed_command_prefix", "/") if adapter is not None else "/"
 
+    async def _handle_prompt_command(self, event: MessageEvent) -> Union[str, EphemeralReply]:
+        """Handle /prompt — compose a prompt interactively, then send it.
+
+        On CLI this opens $EDITOR (see CLICommandsMixin._handle_prompt_compose_command).
+        On the gateway there's no editor, so we collect the user's draft across
+        one or more messages (multi-turn), then dispatch it as the user's next
+        prompt to the running agent.
+
+        The structured_legal_prompt_builder skill (see ~/.hermes/skills/devops/
+        structured-legal-prompt-builder/) defines the six-section contract that
+        the composed prompt should follow for legal/compliance work.
+        """
+        source = event.source
+        session_entry = self.session_store.get_or_create_session(source)
+        session_key = session_entry.session_key
+
+        # Get the initial text if provided with the command
+        args = event.get_command_args().strip()
+
+        # For gateway, collect the prompt text interactively
+        # Store the partial text in session context for multi-turn collection
+        if hasattr(self, '_pending_prompt'):
+            stored = self._pending_prompt.get(session_key, '')
+            if stored:
+                args = stored + '\n' + args if args else stored
+            del self._pending_prompt[session_key]
+
+        if not args:
+            return EphemeralReply(t(
+                "gateway.prompt.header",
+                header="Compose your prompt",
+                hint="Send me your prompt. I'll collect your text and then send it to the agent.",
+            ))
+
+        # Format the prompt with structured_legal_prompt_builder sections
+        # for legal/compliance work (Role, Purpose, Task, Key facts, Constraints, Iterations)
+        formatted_prompt = self._format_structured_prompt(args)
+
+        # Send the composed prompt to the running agent
+        await self._inject_message(session_key, formatted_prompt)
+
+        return EphemeralReply(t(
+            "gateway.prompt.sent",
+            prefix="Prompt composed and sent to agent.",
+        ))
+
+    def _format_structured_prompt(self, text: str) -> str:
+        """Format text according to structured_legal_prompt_builder skill.
+
+        Applies the six-section template: Role, Purpose, Task, Key facts,
+        Constraints, Iterations. This is the gateway equivalent of the
+        structured_legal_prompt_builder skill at ~/.hermes/skills/devops/.
+        """
+        # Extract key information from the text
+        sections = {
+            'role': 'Legal/Compliance Assistant',
+            'purpose': f'User request: {text[:100]}...',
+            'task': text,
+            'key_facts': f'Source: {text}',
+            'constraints': 'Standard legal/compliance constraints apply.',
+            'iterations': 'Review and refine as needed.',
+        }
+
+        # Apply the structured template
+        structured = f"""# Structured Prompt
+
+## 1. Role
+{sections['role']}
+
+## 2. Purpose
+{sections['purpose']}
+
+## 3. Task
+{sections['task']}
+
+## 4. Key facts
+{sections['key_facts']}
+
+## 5. Constraints
+{sections['constraints']}
+
+## 6. Iterations
+{sections['iterations']}
+
+---
+*Composed via /prompt command*
+"""
+        return structured
+
     async def _handle_reset_command(self, event: MessageEvent) -> Union[str, EphemeralReply]:
         """Handle /new or /reset command."""
         source = event.source

@@ -137,17 +137,7 @@ Hermes 官方支持 **Linux、macOS、WSL2 以及原生 Windows（通过 PowerSh
 
 始终同时捕获 `ImportError` 和 `NotImplementedError`：
 
-```python
-try:
-    from simple_term_menu import TerminalMenu
-    menu = TerminalMenu(options)
-    idx = menu.show()
-except (ImportError, NotImplementedError):
-    # 回退：编号菜单
-    for i, opt in enumerate(options):
-        print(f"  {i+1}. {opt}")
-    idx = int(input("Choice: ")) - 1
-```
+请使用共享的 `hermes_cli.curses_ui.curses_radiolist()` 辅助函数实现交互式菜单；它基于标准库 `curses` 实现，可避免第三方菜单库的渲染问题。
 
 ### 2. 文件编码
 

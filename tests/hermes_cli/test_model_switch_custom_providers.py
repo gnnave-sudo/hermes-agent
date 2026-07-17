@@ -5,9 +5,20 @@ shared slash-command pipeline (`/model` in CLI/gateway/Telegram) historically
 only looked at `providers:`.
 """
 
+import pytest
+
 import hermes_cli.providers as providers_mod
 from hermes_cli.model_switch import list_authenticated_providers, switch_model
 from hermes_cli.providers import resolve_provider_full
+
+
+@pytest.fixture(autouse=True)
+def _disable_live_api_model_probe(monkeypatch):
+    """Prevent tests from hitting real /models endpoints on localhost."""
+    monkeypatch.setattr(
+        "hermes_cli.model_switch._fetch_api_models_fn",
+        lambda _api_key, _api_url: None,
+    )
 
 
 _MOCK_VALIDATION = {
@@ -646,7 +657,9 @@ def test_custom_providers_uses_live_models_for_multi_model_endpoint(monkeypatch)
         calls.append((api_key, base_url))
         return ["gateway-model-a", "gateway-model-b", "gateway-model-c"]
 
-    monkeypatch.setattr("hermes_cli.models.fetch_api_models", fake_fetch_api_models)
+    monkeypatch.setattr(
+        "hermes_cli.model_switch._fetch_api_models_fn", fake_fetch_api_models
+    )
 
     custom_providers = [
         {
@@ -707,7 +720,9 @@ def test_custom_providers_discover_models_false_keeps_explicit_subset(monkeypatc
         calls.append((api_key, base_url))
         return ["gateway-model-a", "gateway-model-b", "gateway-model-c"]
 
-    monkeypatch.setattr("hermes_cli.models.fetch_api_models", fake_fetch_api_models)
+    monkeypatch.setattr(
+        "hermes_cli.model_switch._fetch_api_models_fn", fake_fetch_api_models
+    )
 
     custom_providers = [
         {
@@ -763,7 +778,9 @@ def test_custom_providers_discover_models_false_string_is_normalised(monkeypatch
         calls.append((api_key, base_url))
         return ["live-a", "live-b"]
 
-    monkeypatch.setattr("hermes_cli.models.fetch_api_models", fake_fetch_api_models)
+    monkeypatch.setattr(
+        "hermes_cli.model_switch._fetch_api_models_fn", fake_fetch_api_models
+    )
 
     custom_providers = [
         {

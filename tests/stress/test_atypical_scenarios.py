@@ -52,7 +52,7 @@ def scenario(name):
                 if m.startswith(("hermes_cli", "plugins", "gateway")):
                     del sys.modules[m]
             sys.path.insert(0, str(WT))
-            from hermes_cli import kanban_db as kb  # noqa: F401
+            from hermes_cli import kanban_db as kb
             print(f"\n═══ {name} ═══")
             try:
                 fn(home, kb)

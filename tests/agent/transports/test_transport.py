@@ -54,7 +54,7 @@ class TestTransportRegistry:
         assert get_transport("nonexistent_mode") is None
 
     def test_anthropic_registered_on_import(self):
-        import agent.transports.anthropic  # noqa: F401
+        import agent.transports.anthropic
         t = get_transport("anthropic_messages")
         assert t is not None
         assert t.api_mode == "anthropic_messages"
@@ -93,7 +93,7 @@ class TestAnthropicTransport:
 
     @pytest.fixture
     def transport(self):
-        import agent.transports.anthropic  # noqa: F401
+        import agent.transports.anthropic
         return get_transport("anthropic_messages")
 
     def test_api_mode(self, transport):

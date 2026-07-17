@@ -61,7 +61,7 @@ def check_mattermost_requirements() -> bool:
         logger.warning("Mattermost: MATTERMOST_URL not set")
         return False
     try:
-        import aiohttp  # noqa: F401
+        import aiohttp
         return True
     except ImportError:
         logger.warning("Mattermost: aiohttp not installed")

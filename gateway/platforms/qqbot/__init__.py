@@ -29,10 +29,10 @@ from .onboard import (  # noqa: F401
     build_connect_url,
     qr_register,
 )
-from .crypto import decrypt_secret, generate_bind_key  # noqa: F401
+from .crypto import decrypt_secret, generate_bind_key
 
 # -- Utils -----------------------------------------------------------------
-from .utils import build_user_agent, get_api_headers, coerce_list  # noqa: F401
+from .utils import build_user_agent, get_api_headers, coerce_list
 
 # -- Chunked upload --------------------------------------------------------
 from .chunked_upload import (  # noqa: F401

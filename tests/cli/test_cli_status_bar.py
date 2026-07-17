@@ -1,7 +1,7 @@
 import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import cli as cli_mod
 from cli import HermesCLI

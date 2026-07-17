@@ -97,8 +97,15 @@ def _build_subprocess_env() -> dict[str, str]:
     env = os.environ.copy()
     home = _resolve_home_dir()
     env["HOME"] = home
-    from hermes_constants import apply_subprocess_home_env
+    from hermes_constants import apply_subprocess_home_env, get_real_home
     apply_subprocess_home_env(env)
+    # ACP subprocesses must run with the real OS user HOME, not the Hermes
+    # profile HOME, so GitHub Copilot / CLI credential discovery resolves
+    # against the user's actual home directory. HERMES_REAL_HOME is still
+    # propagated so downstream helpers can detect profile mode.
+    real_home = get_real_home(env)
+    if real_home:
+        env["HOME"] = real_home
     return env
 
 

@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import List, NamedTuple, Optional
+from typing import Callable, List, NamedTuple, Optional
 
 from hermes_cli.providers import (
     ProviderDef,
@@ -45,6 +45,29 @@ from agent.models_dev import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Injectable fetchers for live /models discovery. Tests override these to avoid
+# hitting real endpoints (e.g. Ollama/LM Studio on localhost) during test runs.
+_fetch_api_models_fn: Optional[Callable[[str, str], Optional[list[str]]]] = None
+_fetch_lmstudio_models_fn: Optional[Callable[..., list[str]]] = None
+
+
+def _fetch_api_models(api_key: str, api_url: str) -> Optional[list[str]]:
+    """Resolve the injectable fetcher or fall back to hermes_cli.models.fetch_api_models."""
+    fn = _fetch_api_models_fn
+    if fn is not None:
+        return fn(api_key, api_url)
+    from hermes_cli.models import fetch_api_models
+    return fetch_api_models(api_key, api_url)
+
+
+def _fetch_lmstudio_models(api_key: str = "", base_url: str = "", timeout: float = 5.0) -> list[str]:
+    """Resolve the injectable fetcher or fall back to hermes_cli.models.fetch_lmstudio_models."""
+    fn = _fetch_lmstudio_models_fn
+    if fn is not None:
+        return fn(api_key=api_key, base_url=base_url, timeout=timeout)
+    from hermes_cli.models import fetch_lmstudio_models
+    return fetch_lmstudio_models(api_key=api_key, base_url=base_url, timeout=timeout)
 
 
 def _bare_custom_provider_def(current_base_url: str) -> Optional[ProviderDef]:
@@ -1400,7 +1423,6 @@ def list_authenticated_providers(
     if "lmstudio" not in curated and (
         os.environ.get("LM_API_KEY") or os.environ.get("LM_BASE_URL") or current_provider.strip().lower() == "lmstudio"
     ):
-        from hermes_cli.models import fetch_lmstudio_models
         from hermes_cli.auth import AuthError
         is_current_lmstudio = current_provider.strip().lower() == "lmstudio"
         lm_base = (
@@ -1409,7 +1431,7 @@ def list_authenticated_providers(
             or "http://127.0.0.1:1234/v1"
         )
         try:
-            live = fetch_lmstudio_models(
+            live = _fetch_lmstudio_models(
                 api_key=os.environ.get("LM_API_KEY", ""),
                 base_url=lm_base,
                 timeout=1.5, # Smaller timeout for picker
@@ -1817,8 +1839,7 @@ def list_authenticated_providers(
             )
             if should_probe:
                 try:
-                    from hermes_cli.models import fetch_api_models
-                    live_models = fetch_api_models(api_key, api_url)
+                    live_models = _fetch_api_models(api_key, api_url)
                     if live_models:
                         models_list = live_models
                 except Exception:
@@ -2063,9 +2084,7 @@ def list_authenticated_providers(
             )
             if should_probe:
                 try:
-                    from hermes_cli.models import fetch_api_models
-
-                    live_models = fetch_api_models(api_key, api_url)
+                    live_models = _fetch_api_models(api_key, api_url)
                     if live_models:
                         grp["models"] = live_models
                         grp["total_models"] = len(live_models)

@@ -506,6 +506,22 @@ _PROVIDER_MODELS: dict[str, list[str]] = {
         "deepseek/deepseek-r1-0528",
         "qwen/qwen3-235b-a22b-fp8",
     ],
+    # Local Ollama endpoint (provider alias: custom / ollama / local).
+    # Static fallback so these models still appear in the /model picker even
+    # when live /v1/models discovery is slow or the local server is offline.
+    "custom": [
+        "nvidia/qwen3.6-27b-nvfp4:latest",
+        "qwen3.6:latest",
+        "qwopus3.6-35b-apex:latest",
+        "qwopus3.6-27b-v2-mtp-q4:latest",
+        "gemma3:27b",
+        "phi4:14b",
+        "qwen2.5-coder:14b",
+        "evan-second-brain-tuned:latest",
+        "hf.co/deepreinforce-ai/Ornith-1.0-9B-GGUF:Q4_K_M",
+        "hf.co/empero-ai/Qwythos-9B-Claude-Mythos-5-1M-GGUF:BF16",
+        "nomic-embed-text:latest",
+    ],
 }
 
 # ---------------------------------------------------------------------------

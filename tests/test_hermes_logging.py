@@ -1,5 +1,4 @@
 """Tests for hermes_logging — centralized logging setup."""
-import io
 import logging
 import os
 import stat

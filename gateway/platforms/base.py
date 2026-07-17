@@ -3470,12 +3470,34 @@ class BasePlatformAdapter(ABC):
         # gated on network health.  Must stay below ``interval`` so a slow
         # call gets abandoned before the next scheduled tick.
         _send_typing_timeout = max(0.25, min(1.5, interval - 0.25))
+        # Idle timeout: stop showing typing when the handler has been idle
+        # for this many seconds.  Prevents the typing bubble from lingering
+        # after the response is delivered or during idle gaps between turns.
+        _typing_idle_timeout_secs = 2.0
+        _last_active_time = time.monotonic()
+
+        def _touch_active():
+            nonlocal _last_active_time
+            _last_active_time = time.monotonic()
+
+        # Expose _touch_active on the adapter so the handler can mark activity
+        # during model/tool work.  If the handler doesn't call it, the typing
+        # loop falls back to the idle timeout.  We set it on self per chat_id
+        # so _typing_paused and other per-chat state live alongside.
+        if not hasattr(self, '_typing_activity'):
+            self._typing_activity: dict = {}
+        self._typing_activity[chat_id] = _touch_active
         try:
             while True:
                 if stop_event is not None and stop_event.is_set():
                     return
+                # Exit if idle (model/tool not actively working)
+                _idle_duration = time.monotonic() - _last_active_time
+                if _idle_duration > _typing_idle_timeout_secs:
+                    return
                 if chat_id not in self._typing_paused:
                     try:
+                        _touch_active()  # Touch activity on each successful send
                         await asyncio.wait_for(
                             self.send_typing(chat_id, metadata=metadata),
                             timeout=_send_typing_timeout,
