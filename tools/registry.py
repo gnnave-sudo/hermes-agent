@@ -200,6 +200,27 @@ def _save_discovery_cache(cache: Dict[str, list]) -> None:
     except Exception as e:
         logger.debug("Could not write tool discovery cache %s: %s", path, e)
 
+_builtins_discovery_lock = threading.Lock()
+_builtins_discovery_done = False
+
+
+def ensure_builtin_tools_discovered() -> None:
+    """Import built-in self-registering tool modules exactly once (lazy).
+
+    ``model_tools`` imports every tool module eagerly at startup, but callers
+    that use the registry directly (scripts, tests) would otherwise see an
+    empty registry. Discovery is idempotent — already-imported modules are
+    not re-executed, so tools never register twice.
+    """
+    global _builtins_discovery_done
+    if _builtins_discovery_done:
+        return
+    with _builtins_discovery_lock:
+        if _builtins_discovery_done:
+            return
+        discover_builtin_tools()
+        _builtins_discovery_done = True
+
 
 class ToolEntry:
     """Metadata for a single registered tool."""
@@ -1026,6 +1047,7 @@ class ToolRegistry:
         still take effect in near-real-time without forcing a full cache
         flush on every call.
         """
+        ensure_builtin_tools_discovered()
         result = []
         # Per-call cache on top of the 30 s TTL — handles repeat probes of the
         # same check_fn within one definitions pass without re-reading the

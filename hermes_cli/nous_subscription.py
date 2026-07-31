@@ -24,6 +24,11 @@ from tools.tool_backend_helpers import (
     resolve_openai_audio_api_key,
 )
 
+# ``managed_nous_tools_enabled`` is re-exported here as a patch point:
+# entitlement gating moved to account-info based checks in
+# get_nous_subscription_features, but callers/tests still import or patch it
+# via this module.
+
 
 _DEFAULT_PLATFORM_TOOLSETS = {
     "cli": "hermes-cli",

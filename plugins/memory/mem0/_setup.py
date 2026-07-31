@@ -13,6 +13,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+# Re-exported patch point for tests/setup callers; the wizard itself receives
+# hermes_home as an argument, but the symbol must remain importable here.
 from hermes_constants import get_hermes_home
 
 from ._oss_providers import (

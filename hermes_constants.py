@@ -1483,6 +1483,14 @@ def is_container() -> bool:
             if any(marker in cgroup for marker in _CGROUP_MARKERS):
                 _container_detected = True
                 return True
+            # cgroup v2 host: PID 1 lives in the init scope / system slice
+            # (e.g. "0::/init.scope"). That is a definitive host signal —
+            # stop here. Falling through to the mountinfo scan would false-
+            # positive on any Docker host, because a host running Docker
+            # shows containerd rootfs mounts in its own mount namespace.
+            if "init.scope" in cgroup or ".slice" in cgroup:
+                _container_detected = False
+                return False
     except OSError:
         pass
     # cgroup v2: /proc/1/cgroup is just "0::/" with no marker. The container
