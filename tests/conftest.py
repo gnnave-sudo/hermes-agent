@@ -22,6 +22,7 @@ test runner at ``scripts/run_tests.sh``.
 import asyncio
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,16 @@ import pytest
 PROJECT_ROOT = Path(__file__).parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+# Import-time HERMES_HOME isolation. Some modules perform config reads at
+# import time (e.g. ``tools.approval`` loads the permanent command allowlist
+# when first imported) — before the per-test ``_hermetic_environment``
+# fixture below can redirect HERMES_HOME. Without this, a developer's real
+# ``~/.hermes/config.yaml`` (e.g. a ``command_allowlist`` containing
+# ``execute_code``) leaks into module-level state and breaks tests that CI
+# (which has no ~/.hermes) passes. Point HERMES_HOME at a throwaway tempdir
+# now; the per-test fixture still overrides it with a per-test dir.
+os.environ["HERMES_HOME"] = tempfile.mkdtemp(prefix="hermes-conftest-")
 
 
 # ── Per-file process isolation ──────────────────────────────────────────────

@@ -1,0 +1,6 @@
+name: unified
+version: 1.0.0
+description: "Unified Memory Tree — route Hermes memory through the Unified Platform vault shared with OpenClaw, CSL, documents, and manual notes."
+pip_dependencies: []
+hooks:
+  - on_session_end

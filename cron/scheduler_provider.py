@@ -173,7 +173,12 @@ class InProcessCronScheduler(CronScheduler):
         # Heartbeat once before the first sleep so `hermes cron status` sees a
         # live ticker immediately after startup, not only after the first tick.
         record_ticker_heartbeat()
-        while not stop_event.is_set():
+        # Tick first, then wait: a started ticker always completes at least
+        # one tick before honoring stop_event. Checking stop at the top of
+        # the loop instead would drop the first tick whenever stop is set
+        # during startup (slow import / heartbeat under load) — a shutdown
+        # race that also made the behavior nondeterministic for callers.
+        while True:
             ok = False
             try:
                 cron_tick(verbose=False, adapters=adapters, loop=loop, sync=False)
@@ -191,4 +196,5 @@ class InProcessCronScheduler(CronScheduler):
             # clean tick, so status can tell "alive but failing every tick" from
             # "actually firing jobs" (#32612, #32895).
             record_ticker_heartbeat(success=ok)
-            stop_event.wait(interval)
+            if stop_event.wait(interval):
+                break

@@ -17,11 +17,17 @@ from utils import is_truthy_value
 from tools.tool_backend_helpers import (
     fal_key_is_configured,
     has_direct_modal_credentials,
+    managed_nous_tools_enabled,
     normalize_browser_cloud_provider,
     normalize_modal_mode,
     resolve_modal_backend_state,
     resolve_openai_audio_api_key,
 )
+
+# ``managed_nous_tools_enabled`` is re-exported here as a patch point:
+# entitlement gating moved to account-info based checks in
+# get_nous_subscription_features, but callers/tests still import or patch it
+# via this module.
 
 
 _DEFAULT_PLATFORM_TOOLSETS = {
