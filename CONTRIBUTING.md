@@ -702,16 +702,15 @@ that touches the OS, assume *any* platform can hit your code path.
 3. **`termios` and `fcntl` are Unix-only.** Always catch both `ImportError`
    and `NotImplementedError`:
    ```python
+   ```python
    try:
-       from simple_term_menu import TerminalMenu
-       menu = TerminalMenu(options)
-       idx = menu.show()
+       import termios  # noqa: F401
    except (ImportError, NotImplementedError):
-       # Fallback: numbered menu for Windows
-       for i, opt in enumerate(options):
-           print(f"  {i+1}. {opt}")
-       idx = int(input("Choice: ")) - 1
+       # Windows: use input()-based prompts instead of raw TTY handling
+       pass
    ```
+   (Note: `simple_term_menu` was removed as a dependency; do not add new
+   usages — AGENTS.md.)
 
 4. **File encoding.** Windows may save `.env` files in `cp1252`. Always
    handle encoding errors:
