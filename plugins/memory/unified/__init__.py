@@ -14,6 +14,11 @@ Behavioral settings (live in $HERMES_HOME/config.yaml under ``memory``):
   base_url           — Unified Platform base URL (default: http://127.0.0.1:8200)
   tenant_id          — Memory Tree tenant slug (default: hermes)
 
+``hermes memory setup`` writes the same keys to $HERMES_HOME/unified_memory.json
+(via save_config), which takes precedence over env vars and config.yaml — same
+pattern as the mem0 provider's mem0.json. Note: tenant_id is currently only
+informational; the server resolves tenancy from the API key.
+
 The matching UNIFIED_BASE_URL / UNIFIED_TENANT_ID environment variables are
 read as fallbacks.
 """
@@ -43,7 +48,14 @@ _DEFAULT_TENANT_ID = "hermes"
 
 
 def _load_config() -> dict:
-    """Load plugin config from env and $HERMES_HOME/config.yaml."""
+    """Load plugin config from env and $HERMES_HOME/config.yaml.
+
+    Environment variables provide defaults, config.yaml overrides them, and
+    $HERMES_HOME/unified_memory.json (written by ``hermes memory setup`` via
+    save_config) overrides individual keys — same layering as mem0.json in
+    the mem0 provider.  This avoids silently ignoring wizard results when the
+    JSON file exists.
+    """
     config = {
         "base_url": _DEFAULT_BASE_URL,
         "tenant_id": _DEFAULT_TENANT_ID,
@@ -67,6 +79,16 @@ def _load_config() -> dict:
                     config[key] = unified_cfg[key]
         if cfg_get(hermes_config, "memory", "api_key"):
             config["api_key"] = cfg_get(hermes_config, "memory", "api_key")
+    except Exception:
+        pass
+
+    try:
+        from hermes_constants import get_hermes_home
+        config_path = get_hermes_home() / "unified_memory.json"
+        if config_path.exists():
+            file_cfg = json.loads(config_path.read_text(encoding="utf-8"))
+            config.update({k: v for k, v in file_cfg.items()
+                           if v is not None and v != ""})
     except Exception:
         pass
 
@@ -202,11 +224,17 @@ class UnifiedMemoryProvider(MemoryProvider):
                 return False
             if time.monotonic() >= self._breaker_open_until:
                 self._consecutive_failures = 0
+                logger.info("Unified Memory Tree circuit breaker reset after cooldown.")
                 return False
             return True
 
     def _record_success(self):
         with self._breaker_lock:
+            if self._consecutive_failures:
+                logger.debug(
+                    "Unified Memory Tree failure counter reset after success "
+                    "(was %d).", self._consecutive_failures,
+                )
             self._consecutive_failures = 0
 
     def _record_failure(self):
@@ -214,6 +242,12 @@ class UnifiedMemoryProvider(MemoryProvider):
             self._consecutive_failures += 1
             if self._consecutive_failures >= _BREAKER_THRESHOLD:
                 self._breaker_open_until = time.monotonic() + _BREAKER_COOLDOWN_SECS
+                if self._consecutive_failures == _BREAKER_THRESHOLD:
+                    logger.warning(
+                        "Unified Memory Tree circuit breaker open after %d "
+                        "consecutive failures; memory tools disabled for %ds.",
+                        self._consecutive_failures, _BREAKER_COOLDOWN_SECS,
+                    )
 
     def _format_error(self, prefix: str, exc: Exception) -> str:
         return f"{prefix}: {exc}"
@@ -228,17 +262,22 @@ class UnifiedMemoryProvider(MemoryProvider):
                 headers=self._headers(),
                 timeout=30.0,
             )
-            # Health check to confirm connectivity.
-            self._client.get("/health")
+            # Probe an authenticated endpoint so a wrong key actually fails
+            # init: /health returns 200 even to bad keys by design, while
+            # the tree status endpoint requires a valid key.
+            resp = self._client.get("/api/v1/memory/tree/status")
+            resp.raise_for_status()
             self._record_success()
         except Exception as e:
             self._init_error = str(e)
             logger.warning("Unified Memory Tree provider failed to connect to %s: %s", self._base_url, e)
 
     def system_prompt_block(self) -> str:
+        # Tenant is intentionally not advertised: it is resolved server-side
+        # from the API key, not sent by this client.
         return (
             "# Unified Memory Tree\n"
-            f"Active. Tenant: {self._tenant_id}. Base URL: {self._base_url}.\n"
+            f"Active. Base URL: {self._base_url}.\n"
             "Use unified_search to recall stored facts and prior notes, "
             "unified_add to store explicit facts, and unified_list for an overview."
         )
@@ -353,6 +392,7 @@ class UnifiedMemoryProvider(MemoryProvider):
                 )
                 resp.raise_for_status()
                 data = resp.json()
+                self._record_success()
                 results = data.get("results", [])
                 if not results:
                     return json.dumps({"result": "No relevant memories found."})
@@ -398,9 +438,12 @@ class UnifiedMemoryProvider(MemoryProvider):
         elif tool_name == "unified_list":
             try:
                 limit = max(1, min(int(args.get("limit", 20)), 100))
+                # NOTE: legacy flat endpoint (deprecated server-side); migrate
+                # to /api/v1/memory/tree/sources when the server removes it.
                 resp = self._client.get("/api/v1/memory", params={"limit": limit})
                 resp.raise_for_status()
                 data = resp.json()
+                self._record_success()
                 items = data.get("items", data.get("results", []))
                 if not items:
                     return json.dumps({"result": "No memories stored yet."})

@@ -723,7 +723,19 @@ that touches the OS, assume *any* platform can hit your code path.
    For process enumeration: PowerShell's `Get-CimInstance Win32_Process` is
    the modern replacement for `wmic process`. See
    `hermes_cli/gateway.py::_scan_gateway_pids` for the pattern.
+
+3. **`termios` and `fcntl` are Unix-only.** Always catch both `ImportError`
+   and `NotImplementedError`:
+   ```python
+   ```python
+   try:
+       import termios  # noqa: F401
+   except (ImportError, NotImplementedError):
+       # Windows: use input()-based prompts instead of raw TTY handling
+       pass
    ```
+   (Note: `simple_term_menu` was removed as a dependency; do not add new
+   usages — AGENTS.md.)
 
 3. **File encoding.** Windows may save `.env` files in `cp1252`. Always
    handle encoding errors:

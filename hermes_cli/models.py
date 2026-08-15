@@ -649,6 +649,11 @@ _PROVIDER_MODELS: dict[str, list[str]] = {
         "deepseek/deepseek-r1-0528",
         "qwen/qwen3-235b-a22b-fp8",
     ],
+    # Custom / self-hosted OpenAI-compatible endpoint (provider alias: custom /
+    # ollama / local).  No static fallback list: the available models depend on
+    # whatever the endpoint serves, so when live /v1/models discovery fails
+    # there is nothing generic to offer — the user types the model id manually.
+    "custom": [],
 }
 
 # Vercel AI Gateway: derive the bare-model-id catalog from the curated
