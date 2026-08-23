@@ -33,6 +33,11 @@ def _sha256(path: Path) -> str:
 def _make_source(path: Path) -> dict[str, int]:
     db = SessionDB(db_path=path)
     try:
+        # Seeding is fixture setup, not the code under test: batch the appends
+        # and skip per-commit fsyncs so building the source doesn't pay one
+        # fsync'd transaction per row (hundreds of them dilate to minutes
+        # under full-suite load on this host's DELETE-journal SQLite).
+        db._conn.execute("PRAGMA synchronous=OFF")
         for session_number in range(3):
             session_id = f"recovery-session-{session_number}"
             db.create_session(
@@ -41,12 +46,16 @@ def _make_source(path: Path) -> dict[str, int]:
                 cwd=f"/tmp/recovery-{session_number}",
             )
             db.set_session_title(session_id, f"Recovery {session_number}")
-            for message_number in range(7):
-                db.append_message(
-                    session_id,
-                    "user" if message_number % 2 == 0 else "assistant",
-                    f"recoverable payload {session_number} {message_number}",
-                )
+            db.append_messages_batch(
+                session_id,
+                [
+                    {
+                        "role": "user" if message_number % 2 == 0 else "assistant",
+                        "content": f"recoverable payload {session_number} {message_number}",
+                    }
+                    for message_number in range(7)
+                ],
+            )
 
         db.set_meta("goal:recovery-session-0", '{"status":"active"}')
         db.apply_telegram_topic_migration()
@@ -118,20 +127,26 @@ def _make_page_spanning_source(
 ) -> tuple[int, int | None]:
     db = SessionDB(db_path=path)
     try:
+        # See _make_source: batch + no per-commit fsyncs for fixture seeding.
+        db._conn.execute("PRAGMA synchronous=OFF")
         db.create_session(
             "partial-recovery-session",
             "cli",
             cwd="/tmp/partial-recovery",
         )
-        for message_number in range(message_count):
-            db.append_message(
-                "partial-recovery-session",
-                "user" if message_number % 2 == 0 else "assistant",
-                (
-                    f"partial recovery payload {message_number:04d} "
-                    + chr(65 + message_number % 26) * 1_500
-                ),
-            )
+        db.append_messages_batch(
+            "partial-recovery-session",
+            [
+                {
+                    "role": "user" if message_number % 2 == 0 else "assistant",
+                    "content": (
+                        f"partial recovery payload {message_number:04d} "
+                        + chr(65 + message_number % 26) * 1_500
+                    ),
+                }
+                for message_number in range(message_count)
+            ],
+        )
     finally:
         db.close()
 
@@ -182,6 +197,8 @@ def _make_many_sessions_source(
 ) -> int:
     db = SessionDB(db_path=path)
     try:
+        # See _make_source: no per-commit fsyncs for fixture seeding.
+        db._conn.execute("PRAGMA synchronous=OFF")
         for session_number in range(session_count):
             session_id = f"partial-session-{session_number:04d}"
             db.create_session(
@@ -412,14 +429,17 @@ def test_partial_recovery_keeps_messages_when_sessions_are_unsalvageable(
     }
     db = SessionDB(db_path=source)
     try:
+        # See _make_source: batch + no per-commit fsyncs for fixture seeding.
+        db._conn.execute("PRAGMA synchronous=OFF")
         for session_id, message_count in messages_per_session.items():
             db.create_session(session_id, "cli", cwd=f"/tmp/{session_id}")
-            for index in range(message_count):
-                db.append_message(
-                    session_id,
-                    "user",
-                    f"irreplaceable {session_id} {index}",
-                )
+            db.append_messages_batch(
+                session_id,
+                [
+                    {"role": "user", "content": f"irreplaceable {session_id} {index}"}
+                    for index in range(message_count)
+                ],
+            )
     finally:
         db.close()
 

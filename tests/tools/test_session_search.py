@@ -10,6 +10,7 @@ All run zero LLM calls.
 """
 import inspect
 import json
+import shutil
 import time
 
 import pytest
@@ -26,9 +27,43 @@ from tools.session_search_tool import (
 )
 
 
+@pytest.fixture(scope="module")
+def _state_db_template(tmp_path_factory):
+    """A fully schema-initialised, empty state.db used as a copy source.
+
+    SessionDB pays its fsync-heavy schema init (4 executescripts) only when
+    the file is fresh; reopening an already-initialised file is ~30x cheaper
+    (~0.26s → ~0.009s quiet, and seconds less under full-suite load, where
+    per-test fresh files dilated this module past the runner's per-file
+    wall-clock cap). Each test still gets its OWN private copy, so on-disk
+    semantics are identical to a fresh DB — only the DDL cost is paid once
+    per module instead of once per test.
+
+    The template is checkpointed and switched back to the default
+    (non-WAL) journal mode so the single file is self-contained: copying
+    just ``template.db`` never strands un-checkpointed frames in a -wal
+    sidecar.
+    """
+    path = tmp_path_factory.mktemp("session-search-template") / "template.db"
+    db = SessionDB(path)
+    try:
+        db._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        db._conn.execute("PRAGMA journal_mode=DELETE")
+    finally:
+        db.close()
+    return path
+
+
 @pytest.fixture
-def db(tmp_path):
-    return SessionDB(tmp_path / "state.db")
+def db(tmp_path, _state_db_template):
+    target = tmp_path / "state.db"
+    shutil.copyfile(_state_db_template, target)
+    db = SessionDB(target)
+    # Crash durability is irrelevant for a throwaway test store; skipping
+    # per-commit fsyncs keeps bulk seeding cheap when the host's disk is
+    # busy. No assertion in this module depends on fsync semantics.
+    db._conn.execute("PRAGMA synchronous=OFF")
+    return db
 
 
 def _seed_modpack_sessions(db):
