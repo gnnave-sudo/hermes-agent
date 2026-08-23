@@ -153,7 +153,7 @@ def _record_model_calls_in_process(
 ) -> None:
     if start_barrier is not None:
         start_barrier.wait()
-    store = SharedMetricsStore(Path(database_path), Path(outbox_directory))
+    store = _patient_store(database_path, outbox_directory)
     for _ in range(count):
         store.record_model_call(_dimensions(), _resource())
 
@@ -163,9 +163,54 @@ def _record_client_active_in_process(
     outbox_directory: str,
     start_barrier: Any,
 ) -> None:
-    store = SharedMetricsStore(Path(database_path), Path(outbox_directory))
+    store = _patient_store(database_path, outbox_directory)
     start_barrier.wait()
     store.record_client_active(_resource())
+
+
+_BUSY_TIMEOUT_MS_UNDER_LOAD = 10_000
+
+
+def _patient_store(database_path: str, outbox_directory: str) -> SharedMetricsStore:
+    """Construct a store whose connections tolerate suite-load lock queues.
+
+    Same rationale as the ``patient_busy_timeout`` fixture below, but these
+    stores run inside spawned child processes where monkeypatch cannot
+    reach, so the override is installed on the instance directly.
+    """
+    store = SharedMetricsStore(Path(database_path), Path(outbox_directory))
+    original_connection = store._connection
+
+    def _patient_connection(**kwargs):
+        kwargs.setdefault("busy_timeout_ms", _BUSY_TIMEOUT_MS_UNDER_LOAD)
+        return original_connection(**kwargs)
+
+    store._connection = _patient_connection
+    return store
+
+
+@pytest.fixture
+def patient_busy_timeout(monkeypatch):
+    """Let contending test writers wait out the lock under full-suite load.
+
+    The store's default busy timeout (250ms) is tuned for the real
+    single-writer daemon: fail fast instead of queueing. The concurrency
+    tests below deliberately release several writers at one SQLite file from
+    a barrier to prove exactly-one-winner / transactional semantics; under a
+    32-worker suite run the lock queue legitimately exceeds 250ms and a
+    loser dies with ``sqlite3.OperationalError: database is locked`` before
+    the dedup logic under test ever runs. ``_connection`` binds the module
+    constant as a def-time default, so the override wraps the method rather
+    than patching the constant. Callers that pass an explicit timeout
+    (schema init) keep it.
+    """
+    original_connection = SharedMetricsStore._connection
+
+    def _patient_connection(self, **kwargs):
+        kwargs.setdefault("busy_timeout_ms", _BUSY_TIMEOUT_MS_UNDER_LOAD)
+        return original_connection(self, **kwargs)
+
+    monkeypatch.setattr(SharedMetricsStore, "_connection", _patient_connection)
 
 
 def test_model_call_counter_survives_restart_and_exports_only_new_deltas(tmp_path):
@@ -1364,7 +1409,7 @@ def test_package_export_does_not_chase_concurrent_updates(tmp_path, monkeypatch)
     assert store.counter_snapshot()[0]["packaged_value"] == 2
 
 
-def test_concurrent_package_builders_commit_one_delta(tmp_path):
+def test_concurrent_package_builders_commit_one_delta(tmp_path, patient_busy_timeout):
     database_path = tmp_path / "metrics.sqlite3"
     outbox_directory = tmp_path / "outbox"
     store = SharedMetricsStore(database_path, outbox_directory)
@@ -1393,7 +1438,7 @@ def test_concurrent_package_builders_commit_one_delta(tmp_path):
     assert store.counter_snapshot()[0]["packaged_value"] == 1
 
 
-def test_concurrent_due_exports_create_one_daily_package(tmp_path):
+def test_concurrent_due_exports_create_one_daily_package(tmp_path, patient_busy_timeout):
     database_path = tmp_path / "metrics.sqlite3"
     outbox_directory = tmp_path / "outbox"
     store = SharedMetricsStore(database_path, outbox_directory)
@@ -1419,7 +1464,7 @@ def test_concurrent_due_exports_create_one_daily_package(tmp_path):
     assert store.counter_snapshot()[0]["packaged_value"] == 1
 
 
-def test_concurrent_model_call_updates_are_transactional(tmp_path):
+def test_concurrent_model_call_updates_are_transactional(tmp_path, patient_busy_timeout):
     database_path = tmp_path / "metrics.sqlite3"
     outbox_directory = tmp_path / "outbox"
     SharedMetricsStore(database_path, outbox_directory)

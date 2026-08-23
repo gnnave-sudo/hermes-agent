@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -13,11 +14,39 @@ import pytest
 # ──────────────────────────────────────────────────────────────────────
 
 
-@pytest.fixture
-def hermes_home(tmp_path, monkeypatch):
-    """Isolated HERMES_HOME so SessionDB.state_meta writes don't clobber the real one."""
-    from pathlib import Path
+@pytest.fixture(scope="module")
+def _shared_home(tmp_path_factory):
+    home = tmp_path_factory.mktemp("loops-shared") / ".hermes"
+    home.mkdir()
+    from hermes_cli import loops
 
+    loops._DB_CACHE.clear()
+    yield home
+    loops._DB_CACHE.clear()
+
+
+@pytest.fixture
+def hermes_home(_shared_home, monkeypatch):
+    """Isolated HERMES_HOME so SessionDB.state_meta writes don't clobber the real one.
+
+    Module-scoped home, per-test env redirect: every test already isolates
+    itself by convention — unique session ids (``t1``, ``sp2``, ``d7``...)
+    and unique meta prefixes — so one cached SessionDB serves the whole
+    module, exactly as production runs one long-lived SessionDB per home.
+    A fresh tmp home per test made every DB test pay SessionDB's fsync-heavy
+    schema init (~0.25s quiet, several seconds under full-suite load with
+    the host's DELETE-journal SQLite), which dilated the file past the
+    runner's 300s per-file cap and got it SIGKILL'd mid-file. Tests that
+    assert on a globally empty store use ``pristine_hermes_home``.
+    """
+    monkeypatch.setattr(Path, "home", lambda: _shared_home.parent)
+    monkeypatch.setenv("HERMES_HOME", str(_shared_home))
+    yield _shared_home
+
+
+@pytest.fixture
+def pristine_hermes_home(tmp_path, monkeypatch):
+    """A genuinely fresh HERMES_HOME for tests asserting on an empty store."""
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -663,7 +692,7 @@ class TestListMetaPrefix:
         db.set_meta("prefix:y", "2")
         assert db.list_meta_prefix("pre%") == [("pre%fix:x", "1")]
 
-    def test_empty_prefix(self, hermes_home):
+    def test_empty_prefix(self, pristine_hermes_home):
         from hermes_state import SessionDB
 
         db = SessionDB()

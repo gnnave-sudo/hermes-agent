@@ -12,7 +12,26 @@ import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from hermes_cli.main import cmd_update
+
+
+@pytest.fixture(autouse=True)
+def _patch_gateway_discovery():
+    """Keep cmd_update's gateway auto-restart phase off this machine's gateways.
+
+    Since #78574 an aborted gateway restart fails the whole update, so an
+    unmocked ``find_gateway_pids`` on a host running a live ``hermes-gateway``
+    reaches the conftest live-system guard (blocked ``os.kill``) and turns
+    into a spurious ``sys.exit(1)``. No test in this module asserts on the
+    restart phase, so discovery returning nothing makes it a clean no-op.
+    Mirrors the same fixture in ``test_cmd_update.py``.
+    """
+    with patch("hermes_cli.gateway.find_gateway_pids", return_value=[]), \
+         patch("hermes_cli.gateway.supports_systemd_services", return_value=False), \
+         patch("hermes_cli.gateway.find_profile_gateway_processes", return_value=[]):
+        yield
 
 
 def _make_run_side_effect(

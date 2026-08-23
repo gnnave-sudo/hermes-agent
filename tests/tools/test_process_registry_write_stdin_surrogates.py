@@ -30,9 +30,18 @@ def test_write_stdin_pty_surrogateescape_roundtrip(tmp_path):
             session.id, b"\xff".decode("utf-8", "surrogateescape") + "\n"
         )
         assert result["status"] == "ok", result
+        # Poll for the CONTENT, not just existence: the child's
+        # ``open(out, 'wb')`` creates the file before its buffered write
+        # flushes, so under suite load an exists()-only poll can observe an
+        # empty file that fills in a moment later.
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and not out.exists():
+        data = b""
+        while time.monotonic() < deadline:
+            if out.exists():
+                data = out.read_bytes()
+                if data:
+                    break
             time.sleep(0.05)
-        assert out.read_bytes() == b"\xff\n"
+        assert data == b"\xff\n"
     finally:
         registry.kill_process(session.id)
