@@ -1715,6 +1715,17 @@ class TestSystemdCgroupIsolation:
     ENTIRE gateway cgroup, taking down the messaging control plane.
     """
 
+    @pytest.fixture(autouse=True)
+    def _disable_memory_limit_prelude(self, monkeypatch):
+        """These tests assert the exact spawn argv for systemd-scope wiring;
+        the terminal.max_memory_mb ulimit prelude (an orthogonal concern with
+        its own tests in test_local_memory_limit.py) would only add noise to
+        those assertions, so pin it off here."""
+        monkeypatch.setattr(
+            "tools.process_registry._read_terminal_memory_limit_mb",
+            lambda: None,
+        )
+
     @pytest.fixture()
     def _gateway_identity(self, monkeypatch):
         """Opt-in: mark this test as running AS the live gateway process."""

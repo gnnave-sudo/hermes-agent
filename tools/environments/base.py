@@ -13,6 +13,7 @@ import os
 import re
 import select
 import shlex
+import signal
 import subprocess
 import threading
 import time
@@ -610,6 +611,12 @@ class BaseEnvironment(ABC):
     # through the active profile scope. Other backends keep their existing
     # snapshot semantics until they implement the same resolver contract.
     _profile_scoped_passthrough: bool = False
+
+    # Address-space cap (MB) applied to the spawned command tree, or None
+    # when no cap is in effect.  Only LocalEnvironment sets this (from
+    # ``terminal.max_memory_mb`` in config.yaml); ``_wait_for_process``
+    # reads it to annotate results that show an RLIMIT_AS kill signature.
+    _memory_limit_mb: "int | None" = None
 
     def get_temp_dir(self) -> str:
         """Return the backend temp directory used for session artifacts.
@@ -1307,6 +1314,7 @@ class BaseEnvironment(ABC):
             err = str(stdin_errors[0])
             result["stdin_error"] = err
             result["output"] = rendered + f"\n[stdin write failed: {err}]"
+        self._apply_memory_limit_note(result)
         return result
 
     @staticmethod
@@ -1319,6 +1327,47 @@ class BaseEnvironment(ABC):
             result["output_total_chars"] = collector.total_chars
             result["full_output_path"] = spill
         return result
+
+    def _apply_memory_limit_note(self, result: dict) -> None:
+        """Annotate the result when the address-space cap likely killed the command.
+
+        A command tree capped via RLIMIT_AS (local backend,
+        ``terminal.max_memory_mb``) dies with a recognizable signature:
+        killed by SIGKILL/SIGSEGV/SIGABRT (bash reports those as exit
+        128+sig), or a MemoryError / "Cannot allocate memory" surfaced in
+        the output.  When the cap is active and the exit matches, say so
+        plainly — otherwise the failure looks like an opaque crash and the
+        model burns turns debugging the wrong thing.  Heuristic by
+        necessity (the kernel does not report *which* limit fired), so the
+        note names the limit and how to change it.
+        """
+        limit_mb = getattr(self, "_memory_limit_mb", None)
+        if not limit_mb:
+            return
+        rc = result.get("returncode")
+        if not isinstance(rc, int) or rc == 0:
+            return
+        output = result.get("output") or ""
+        # SIGKILL/SIGSEGV don't exist in the signal module on Windows —
+        # resolve defensively (the cap is never active there anyway).
+        _sigabrt = signal.SIGABRT
+        _sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+        _sigsegv = getattr(signal, "SIGSEGV", signal.SIGTERM)
+        signal_exit_codes = {128 + _sigabrt, 128 + _sigkill, 128 + _sigsegv}
+        killed = (
+            (rc < 0 and -rc in (_sigabrt, _sigkill, _sigsegv))
+            or rc in signal_exit_codes
+            or "MemoryError" in output
+            or "Cannot allocate memory" in output
+        )
+        if not killed:
+            return
+        result["output"] = output + (
+            f"\n[Command killed: it exceeded the local terminal memory limit "
+            f"(terminal.max_memory_mb = {limit_mb} MB, enforced via RLIMIT_AS). "
+            f"Raise terminal.max_memory_mb in config.yaml, or set it to 0 to "
+            f"disable the limit.]"
+        )
 
     def _kill_process(self, proc: ProcessHandle):
         """Terminate a process. Subclasses may override for process-group kill."""

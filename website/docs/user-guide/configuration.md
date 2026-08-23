@@ -142,6 +142,7 @@ terminal:
   cwd: "."          # Gateway/cron working directory (CLI always uses launch dir)
   font_family: ""   # Desktop terminal font; e.g. "MesloLGS NF"
   timeout: 180      # Per-command timeout in seconds
+  max_memory_mb: 8192  # Local-backend address-space cap per command (0 disables; Linux-enforced)
   home_mode: auto   # auto | real | profile — subprocess HOME policy
   env_passthrough: []  # Env var names to forward to sandboxed execution (terminal + execute_code)
   singularity_image: "docker://nikolaik/python-nodejs:python3.11-nodejs20"  # Container image for Singularity backend
@@ -173,6 +174,16 @@ The default. Commands run directly on your machine with no isolation. No special
 terminal:
   backend: local
 ```
+
+**`terminal.max_memory_mb`** (default `8192`; `0` or `null` disables) caps the
+address space of every locally spawned command tree via `RLIMIT_AS`
+(`ulimit -v`), covering both foreground `terminal` commands and background
+processes. A runaway child process — for example one buffering tens of GB of
+piped output in memory — is killed at the cap instead of growing until the
+kernel OOM-killer takes down the whole Hermes process. When a command dies at
+the cap, the tool result says so and names this setting. Enforced by the Linux
+kernel; ignored on macOS and Windows. Container backends use
+`terminal.container_memory` instead.
 
 By default, local tool subprocesses keep your real OS-user `HOME`. This lets
 external CLIs such as `git`, `ssh`, `gh`, `az`, `npm`, Claude Code, and Codex

@@ -364,6 +364,15 @@ DEFAULT_CONFIG = {
         # this off if your rc files misbehave when sourced
         # non-interactively (e.g. one that hard-exits on TTY checks).
         "auto_source_bashrc": True,
+        # Address-space cap (MB) for LOCAL terminal command trees, enforced
+        # via RLIMIT_AS (ulimit -v) on both foreground commands and
+        # background processes spawned by the process registry.  A runaway
+        # child (e.g. one buffering tens of GB of piped output) otherwise
+        # grows until the kernel OOM-killer fires, which can take down the
+        # whole gateway service.  Linux-enforced; ignored on macOS/Windows.
+        # 0 (or null) disables the cap.  Container backends use
+        # container_memory instead.
+        "max_memory_mb": 8192,
         "docker_image": "nikolaik/python-nodejs:python3.11-nodejs20",
         "docker_forward_env": [],
         # Explicit environment variables to set inside Docker containers.

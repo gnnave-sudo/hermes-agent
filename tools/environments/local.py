@@ -1348,6 +1348,56 @@ def _read_terminal_shell_init_config() -> tuple[list[str], bool]:
         return [], True
 
 
+def _read_terminal_memory_limit_mb() -> "int | None":
+    """Return the ``terminal.max_memory_mb`` config value, or None when disabled.
+
+    Address-space guardrail for local command execution (RLIMIT_AS via
+    ``ulimit -v``): a runaway child (e.g. a subprocess buffering tens of GB
+    of piped output) otherwise grows until the kernel OOM-killer fires —
+    which can take down the whole gateway service with it.  Default 8192 MB;
+    ``0`` / ``null`` / negative disables.  Reads config.yaml directly (the
+    ``load_config`` cache is mtime-keyed, so this is cheap per spawn) the
+    same way :func:`_read_terminal_shell_init_config` does — no env-var
+    bridging needed.
+
+    POSIX-only and enforced by the kernel on Linux; returns None on Windows
+    (no RLIMIT_AS) and macOS (``ulimit -v`` is not enforced there), so the
+    result-annotation heuristic never misfires on hosts where the cap was
+    not actually applied.  Any read/parse failure falls back to the default
+    cap — the guardrail fails closed, not open.
+    """
+    if _IS_WINDOWS or platform.system() == "Darwin":
+        return None
+    default_mb = 8192
+    try:
+        from hermes_cli.config import load_config
+
+        cfg = load_config() or {}
+        terminal_cfg = cfg.get("terminal") or {}
+        value = terminal_cfg.get("max_memory_mb", default_mb)
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            return default_mb
+        mb = int(value)
+        return mb if mb > 0 else None
+    except Exception:
+        return default_mb
+
+
+def _memory_limit_prelude(limit_mb: "int | None") -> str:
+    """Shell statement capping the command tree's address space (RLIMIT_AS).
+
+    ``ulimit -v`` takes KB and sets BOTH the soft and hard limit (bash sets
+    both when neither -H nor -S is given), so the command cannot raise it
+    back.  Inherited by every child of the shell.  ``2>/dev/null || true``
+    keeps a shell that rejects the builtin from breaking the command.
+    """
+    if not limit_mb:
+        return ""
+    return f"ulimit -v {int(limit_mb) * 1024} 2>/dev/null || true"
+
+
 def _resolve_shell_init_files() -> list[str]:
     """Resolve the list of files to source before the login-shell snapshot.
 
@@ -1423,6 +1473,10 @@ class LocalEnvironment(BaseEnvironment):
 
     def __init__(self, cwd: str = "", timeout: int = 60, env: dict = None):
         cwd = _resolve_local_initial_cwd(cwd)
+        # Address-space cap currently in effect for spawned commands (MB),
+        # refreshed per spawn in _run_bash; read by the base class to
+        # annotate RLIMIT_AS kill signatures. None = no cap.
+        self._memory_limit_mb: int | None = None
         super().__init__(cwd=cwd, timeout=timeout, env=env)
         self.init_session()
 
@@ -1497,6 +1551,17 @@ class LocalEnvironment(BaseEnvironment):
             init_files = _resolve_shell_init_files()
             if init_files:
                 cmd_string = _prepend_shell_init(cmd_string, init_files)
+        # Address-space guardrail (terminal.max_memory_mb): cap the whole
+        # command tree via RLIMIT_AS so a runaway child cannot OOM the host
+        # before any timeout logic matters.  The limit is set inside the
+        # shell (ulimit -v) rather than via a Popen pre-exec hook: identical
+        # effect, no fork-hook hazards in a heavily multithreaded gateway
+        # process, and the same statement serves the background spawn path
+        # (process_registry.spawn_local).
+        self._memory_limit_mb = _read_terminal_memory_limit_mb()
+        prelude = _memory_limit_prelude(self._memory_limit_mb)
+        if prelude:
+            cmd_string = prelude + "\n" + cmd_string
         args = [bash, "-l", "-c", cmd_string] if login else [bash, "-c", cmd_string]
         run_env = _make_run_env(self.env)
 
