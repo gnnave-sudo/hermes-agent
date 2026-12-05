@@ -29,6 +29,7 @@ import { registerParkedCardAnswer } from './parked-card-answers'
 import { $activeGatewayProfile } from './profile'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
 import { isSessionOwnerRoute } from './session-request-router'
+import { knownOwnerForSession } from './session-states'
 
 /** The backend sends ``prompt`` as null when the catalog entry has none; the form takes an absent one. */
 const envFields = (fields: ConnectionTargetEnvField[] | null | undefined): SetupField[] =>
@@ -483,6 +484,30 @@ export async function connectionOwnerFor(sessionId: string, method: string): Pro
   }
 }
 
+/**
+ * Owner for a connection operation's session, resolved from the durable owner ledger
+ * instead of the profile ladder. Connection cards can be parked from a resume snapshot
+ * (restore-pending-connection.ts) without the owner hint being re-stamped, so the
+ * profile ladder may resolve to the launch profile when the session actually lives on
+ * a secondary connection. The durable ledger (knownOwnerForSession) is stamped at
+ * session.create and survives resume/reconnect, so it is the correct route for
+ * connection.respond even when the owner hint is missing or stale.
+ */
+export async function connectionOwnerForOperation(sessionId: string): Promise<ConnectionOwner | null> {
+  // knownOwnerForSession is sync and resolves the durable ledger (tile route → hint → row → runtime ledger).
+  const owner = knownOwnerForSession(sessionId)
+
+  if (isSessionOwnerRoute(owner)) {
+    return {
+      connectionId: owner.connectionId,
+      profile: owner.profile
+    }
+  }
+
+  // Fall through to the profile ladder when no exact route is known.
+  return connectionOwnerFor(sessionId, 'connection.respond')
+}
+
 export const connectionRequestOpen = (
   request: ConnectionRequest
 ): request is ConnectionRequest & { sessionId: string } => {
@@ -507,7 +532,7 @@ export async function respondToConnectionRequest(
     result: outcome
   }
 
-  const owner = await connectionOwnerFor(request.sessionId, 'connection.respond')
+  const owner = await connectionOwnerForOperation(request.sessionId)
 
   if (owner) {
     await requestGatewayForAgent(owner.connectionId, owner.profile, 'connection.respond', params)
