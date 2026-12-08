@@ -11,7 +11,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import json
 import logging
+import os
+import subprocess
+import time as _time
+import urllib.request as _urlreq
 from typing import Any, Optional
 
 from agent.i18n import t
@@ -127,6 +132,88 @@ class _ModelSwitchContext:
 
 
 _TEXT_LISTING_MODELS = 5
+
+# --- qwen4 GPU lane swap gate (Evan-initiated /model only) ------------------
+# When /model switches a session to a qwen4 lane that is not the resident GPU
+# lane, the gateway files a swap request (gpu-swap-pending) and sends Evan an
+# inline Approve button on Telegram. The dispatcher holds the next message for
+# that lane until the approval arrives; agents/processes can't file requests.
+_QWEN4_LANES = {"qwen4-unsloth": "unsloth", "qwen4-openuncensored": "openuncensored"}
+_SWAP_STATE_DIR = os.path.expanduser("~/.local/state/qwen4-swap")
+
+
+def _qwen4_active_lane() -> Optional[str]:
+    """Return the short lane name of the resident qwen4 engine, or None."""
+    for model_name, lane_name in _QWEN4_LANES.items():
+        svc = f"{model_name}.service"
+        try:
+            r = subprocess.run(["systemctl", "--user", "is-active", svc],
+                               capture_output=True, text=True, timeout=5, check=False)
+            if r.stdout.strip() == "active":
+                return lane_name
+        except Exception:
+            continue
+    return None
+
+
+def _file_qwen4_swap_request(target_model: str) -> Optional[str]:
+    """If target is a qwen4 lane and not the resident one, file a swap request
+    and send the inline Approve button. Returns a status note for the reply,
+    or None when no swap is needed."""
+    lane = _QWEN4_LANES.get(target_model)
+    if lane is None:
+        return None
+    active = _qwen4_active_lane()
+    if active == lane:
+        return None  # already resident
+    pending_path = os.path.join(_SWAP_STATE_DIR, "gpu-swap-pending")
+    approved_path = os.path.join(_SWAP_STATE_DIR, "gpu-swap-approved")
+    # Don't double-file if a request is already pending for this lane.
+    try:
+        os.makedirs(_SWAP_STATE_DIR, exist_ok=True)
+        if os.path.exists(pending_path):
+            with open(pending_path, encoding="utf-8") as f:
+                existing = f.read().split()
+            if existing and existing[0] == target_model:
+                return (f"Swap to {target_model} already pending — "
+                        f"tap Approve on the Telegram card.")
+        now = int(_time.time())
+        with open(pending_path, "w", encoding="utf-8") as f:
+            f.write(f"{target_model} {now}\n")
+        # Clear any stale approval so the dispatcher waits for a fresh one.
+        try:
+            os.remove(approved_path)
+        except FileNotFoundError:
+            pass
+    except Exception as exc:
+        logger.warning("qwen4 swap request file write failed: %s", exc)
+        return None
+    # Send the inline Approve button via the Bot API (same path as the dispatcher).
+    note = (f"GPU swap requested: {active or 'none'} -> {target_model}. "
+            f"Tap Approve below (valid 10 min) or run: qwen4-swap.sh approve {lane}")
+    try:
+        token = ""
+        for line in open(os.path.expanduser("~/.hermes/.env"), encoding="utf-8"):
+            if line.startswith("TELEGRAM_BOT_TOKEN="):
+                token = line.strip().split("=", 1)[1]
+                break
+        if token:
+            payload = {
+                "chat_id": 358206587,
+                "text": note,
+                "reply_markup": {"inline_keyboard": [[
+                    {"text": f"✅ Approve {lane}", "callback_data": f"swap:approve:{lane}"}]]},
+            }
+            req = _urlreq.Request(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"})
+            with _urlreq.urlopen(req, timeout=10) as r:
+                if r.status == 200:
+                    return note
+    except Exception as exc:
+        logger.debug("qwen4 swap button send failed: %s", exc)
+    return note  # request filed even if the button send failed
 
 
 def _model_provider_listing_lines(providers) -> list[str]:
@@ -449,6 +536,11 @@ class GatewayModelCommandsMixin:
         reply = await self._model_switch_confirmation(
             result, ctx, one_turn=one_turn, picker=picker, global_error=global_error,
         )
+        # qwen4 GPU lane gate: a switch to a non-resident qwen4 lane files the
+        # swap request and sends the inline Approve button (Evan-initiated only).
+        swap_note = await asyncio.to_thread(_file_qwen4_swap_request, result.new_model)
+        if swap_note:
+            reply += "\n" + swap_note
         if level:
             # Committed with the local pick: only the config write-through and the reply remain.
             saved = (ctx.persist_global and global_error is None

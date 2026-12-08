@@ -29,6 +29,12 @@ from gateway.platforms._shared import (
 )
 
 
+def _write_swap_approved_file(path: str, content: str) -> None:
+    """Blocking helper for asyncio.to_thread: write the gpu-swap-approved token file."""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+
+
 def _redact_telegram_error_text(error: object, proxy_url: str | None = None) -> str:
     """Secret-redacted error text; only type + proxy host:port when the proxy URL holds a secret the text may echo."""
     if proxy_url and isinstance(error, BaseException) and (shown := describe_proxy_error(error, proxy_url)):
@@ -4328,7 +4334,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         for prefix, handler in (
             ("gt:", self._handle_gmail_triage_callback), ("ea:", self._handle_exec_approval_callback),
             ("sc:", self._handle_slash_confirm_callback), ("cl:", self._handle_clarify_callback),
-            ("update_prompt:", self._handle_update_prompt_callback)):
+            ("update_prompt:", self._handle_update_prompt_callback),
+            ("swap:", self._handle_swap_approval_callback)):
             if data.startswith(prefix):
                 await handler(query, data, cb)
                 return
@@ -4521,6 +4528,58 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         await answer_callback(query, _toast("platform.telegram.prompt.update_sent", answer=answer))
         word = t("platform.telegram.prompt.affirm_word" if answer == "y" else "platform.telegram.prompt.negate_word")
         await self._edit_md_quiet(query, f"☤ {t('platform.telegram.prompt.update_answered', answer=f'*{word}*')}")
+
+    async def _handle_swap_approval_callback(self, query, data: str, cb: dict[str, Any]) -> None:
+        """``swap:approve:<lane>`` — approve a pending qwen4 GPU lane swap.
+
+        Writes the approval token via ~/bin/qwen4-swap-approve.sh; the systemd
+        path unit consumes it outside this process tree (the swap restarts the
+        gateway), and the dispatcher's GPU-handoff gate proceeds on the file.
+        """
+        _, action, lane = (data.split(":", 2) + [None])[:3]
+        if action != "approve" or lane not in ("unsloth", "openuncensored"):
+            await answer_callback(query, "Unknown swap callback")
+            return
+        if not await self._callback_authorized(query, cb, _unauthorized()):
+            return
+        script_path = os.path.expanduser("~/bin/qwen4-swap-approve.sh")
+        if not os.path.exists(script_path):
+            await answer_callback(query, "swap-approve script missing")
+            return
+        ok = False
+        try:
+            from terminal_backends.local import build_subprocess_env
+            proc = await asyncio.create_subprocess_exec(
+                script_path, lane, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                env=build_subprocess_env(strip_launch_profile=True))
+            _stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=30)
+            ok = proc.returncode == 0
+            if not ok:
+                stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+                logger.error("[%s] swap approval failed: lane=%s rc=%s stderr=%s", self.name, lane,
+                             proc.returncode, stderr_text[:200])
+        except Exception as exc:
+            logger.error("[%s] swap approval exception: lane=%s err=%s", self.name, lane, exc, exc_info=True)
+        # The dispatcher watches gpu-swap-approved; qwen4-swap-approve.sh writes
+        # `approved` for the path unit. Write both so the GPU handover AND the
+        # consumer swap both see the approval. gpu-swap-approved must carry the
+        # FULL model name (the dispatcher's pending file uses it, and its hold
+        # path compares approval lane == pending lane verbatim).
+        if ok:
+            try:
+                import time
+                gpu_state = os.path.expanduser("~/.local/state/qwen4-swap")
+                gpu_path = os.path.join(gpu_state, "gpu-swap-approved")
+                await asyncio.to_thread(
+                    _write_swap_approved_file, gpu_path, f"qwen4-{lane} {int(time.time())}\n")
+            except Exception:
+                pass  # best-effort; the path-unit swap still runs
+        await answer_callback(query, (f"Swap approved: {lane} — executing" if ok else "Swap approval failed")[:_TOAST_LIMIT])
+        if ok:
+            logger.info("[%s] Telegram button approved qwen4 lane swap -> %s (user=%s)", self.name, lane,
+                        hash_for_log(getattr(query.from_user, "id", None)))
+            with contextlib.suppress(Exception):  # the swap restarts this gateway; stripping the card is best-effort
+                await query.edit_message_reply_markup(reply_markup=None)
 
     # `gt:<verb>` -> (script in ~/.hermes/scripts/gmail-triage/, extra-args, success-label, is_state). The callback
     # `arg` is always the first positional arg. is_state=True keeps the keyboard tappable (sticky sender rule);
