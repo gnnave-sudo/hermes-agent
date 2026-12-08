@@ -27,7 +27,18 @@ class SearXNGWebSearchProvider(BaseWebSearchProvider):
             return search_fail("SEARXNG_URL is not set")
         data, failure = http_get_json(
             "SearXNG", f"{base_url}/search", params={"q": query, "format": "json", "pageno": 1},
-            headers={"Accept": "application/json"}, timeout=15, logger=logger, reach_target=f"SearXNG at {base_url}",
+            # SearXNG's bot-detection filter chain 429s requests that look like scripts:
+            # http_accept requires text/html in Accept; http_accept_encoding requires gzip/deflate;
+            # http_accept_language requires a non-empty Accept-Language; http_user_agent blocks
+            # any UA matching "Python" (httpx's default "python-httpx/x.y" is caught).
+            # Send a full browser-like header set so self-hosted instances accept the request.
+            headers={
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.5",
+                "Accept-Encoding": "gzip, deflate",
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Firefox/121.0",
+            },
+            timeout=15, logger=logger, reach_target=f"SearXNG at {base_url}",
         )
         if failure is not None:
             return failure
