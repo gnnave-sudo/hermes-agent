@@ -148,11 +148,8 @@ def _get_service_pids(all_profiles: bool = False) -> set:
         pattern = "hermes-gateway*" if all_profiles else get_service_name()
         for scope_args in [["systemctl", "--user"], ["systemctl"]]:
             try:
-                # Belt-and-suspenders for the EXCLUDE use case (#74075): a bare ``launchctl list`` prefix
-                # scan also catches ai.hermes.gateway* agents the label derivation can't map (renamed
-                # profiles, other installs sharing this user). Over-inclusion is safe here — these PIDs are
-                # only ever protected from the kill sweep, never targeted. Restart paths use the
-                # label-derived set only.
+                # Belt-and-suspenders for EXCLUDE (#74075): a bare ``launchctl list`` prefix scan also catches
+                # agents the label derivation can't map. Over-inclusion is safe — these PIDs are kill-sweep-protected only.
                 result = subprocess.run(
                     scope_args
                     + ["list-units", pattern, "--plain", "--no-legend", "--no-pager"],
@@ -184,11 +181,8 @@ def _get_service_pids(all_profiles: bool = False) -> set:
     if is_macos():
         labels = {get_launchd_label()}
         if all_profiles:
-            # Whole fleet, mirroring the systemd ``hermes-gateway*`` glob above.
-            # Every gateway LaunchAgent, not just the invoking profile's — mirrors the systemd branch's
-            # ``hermes-gateway*`` pattern above. The update path restarts the whole fleet, and its
-            # stale-process sweep must not mistake a sibling service's fresh PID for a manual gateway it
-            # should kill (#41403).
+            # Whole fleet, mirroring the systemd ``hermes-gateway*`` glob above: the update path's stale-process
+            # sweep must not mistake a sibling service's fresh PID for a manual gateway it should kill (#41403).
             labels.update(launchd_gateway_labels_for_install())
         for label in sorted(labels):
             try:
@@ -496,10 +490,8 @@ def probe_gateway_loop_liveness(
         # Witness could not be armed (bind failed); off-loop write means staleness is not proof.
         return GATEWAY_LOOP_UNKNOWN
     if witness is False:
-        # First miss. The probe above is miss #1, so ``tick_strikes - 1`` more attempts follow.
-        # One silent probe is NOT destructive authority: a short transient synchronous stall can outlast a
-        # single recv timeout, and killing a live gateway on it would be the exact false wedge #90502 exists
-        # to prevent.
+        # First miss (the probe above is miss #1). One silent probe is NOT destructive authority: a short transient
+        # stall can outlast a single recv timeout — killing a live gateway on it is the false wedge #90502 prevents.
         sustained = _probe_loop_tick_socket_sustained(
             pid, home, timeout=tick_timeout, strikes=tick_strikes - 1, gap_s=tick_gap_s, tcp_port=tcp_port_int
         )
@@ -4522,14 +4514,23 @@ def _runtime_health_lines() -> list[str]:
 
     gateway_state = state.get("gateway_state")
     exit_reason = state.get("exit_reason")
+
+    def _entry_is_current(pdata: dict) -> bool:
+        """True when stamped by the process the snapshot records, or un-stamped (legacy: provenance unknown, keep
+        rendering). A DIFFERENT process's stamp is a prior boot's verdict re-printed forever; cf. status_report.payload."""
+        writer_pid = pdata.get("writer_pid")
+        if writer_pid is None:
+            return True
+        return (writer_pid == state.get("pid")
+                and pdata.get("writer_start_time") == state.get("start_time"))
+
     lines = [
         f"⚠ {platform}: {pdata.get('error_message') or 'unknown error'}"
         for platform, pdata in (state.get("platforms", {}) or {}).items()
-        if pdata.get("state") == "fatal"
+        if pdata.get("state") == "fatal" and _entry_is_current(pdata)
     ]
 
-    # A live-claiming snapshot can outlive an ungracefully killed gateway (taskkill /F, OOM). Past
-    # the freshness TTL with the recorded PID gone, say so instead of rendering stale live state.
+    # A live-claiming snapshot can outlive an ungracefully killed gateway (taskkill /F, OOM): past the TTL, PID gone — say so.
     if gateway_state in ("running", "degraded", "starting", "draining") and runtime_status_is_stale(state):
         if not runtime_status_pid_is_live(state):
             lines.append(
@@ -4537,8 +4538,7 @@ def _runtime_health_lines() -> list[str]:
                 "recorded process is gone (likely an ungraceful shutdown)"
             )
             return lines
-        # PID alive but housekeeping stopped re-stamping the file: the reporter's "not a crash" case
-        # (#113372) — the process looks 'running' while housekeeping/cron/kanban dispatch are frozen.
+        # PID alive but housekeeping stopped re-stamping: "not a crash" (#113372) — process looks 'running', dispatch frozen.
         age = runtime_status_heartbeat_age_s(state)
         if gateway_state != "draining" and age is not None:
             lines.append(

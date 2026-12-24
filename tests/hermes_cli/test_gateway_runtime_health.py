@@ -64,6 +64,53 @@ def test_runtime_health_lines_include_fatal_platform_and_startup_reason(monkeypa
     assert "⚠ Last startup issue: telegram conflict" in lines
 
 
+def test_runtime_health_lines_suppress_fatal_stamped_by_previous_process(monkeypatch):
+    """Regression for the api_server ghost: a ``fatal`` entry stamped by a DEAD predecessor gateway
+    (writer_pid/writer_start_time from a previous boot) must not render on the current one. The
+    startup prune (``clear_profile_platforms=True``) deliberately keeps unscoped entries — they are
+    expected to be overwritten by their own boot events — but a platform disabled since the stamp
+    never fires an event, so the entry survives every boot and was re-printed forever. Same filter
+    the HTTP reader already applies in ``gateway.status_report.payload._own_platforms``."""
+    from gateway import status as status_mod
+
+    record = {
+        "gateway_state": "running",
+        "pid": 92238,
+        "start_time": 96282,
+        "updated_at": _iso_age(5),
+        "platforms": {
+            # Stamped by a previous gateway process: gone, never re-stamped.
+            "api_server": {
+                "state": "fatal",
+                "error_message": "API_SERVER_KEY was rejected by the startup guard",
+                "writer_pid": 3809543,
+                "writer_start_time": 17410459,
+            },
+            # Stamped by the CURRENT process: must still render.
+            "telegram": {
+                "state": "fatal",
+                "error_message": "another poller is active",
+                "writer_pid": 92238,
+                "writer_start_time": 96282,
+            },
+            # Legacy/hand-written entry without writer stamps: keeps rendering (unknown provenance).
+            "discord": {
+                "state": "fatal",
+                "error_message": "legacy entry",
+            },
+        },
+    }
+    monkeypatch.setattr("gateway.status.read_runtime_status", lambda: record)
+    monkeypatch.setattr(status_mod, "_pid_exists", lambda pid: pid == 92238)
+    monkeypatch.setattr(status_mod, "_get_process_start_time", lambda pid: 96282)
+
+    lines = _runtime_health_lines()
+
+    assert not any("api_server" in ln for ln in lines), lines
+    assert "⚠ telegram: another poller is active" in lines
+    assert "⚠ discord: legacy entry" in lines
+
+
 def test_runtime_health_lines_flag_stale_heartbeat_with_live_pid(monkeypatch):
     """'running' + updated_at past the TTL + PID ALIVE is the reporter's 'not a crash' case
     (#113372): housekeeping stopped stamping the heartbeat while the file still says running.
